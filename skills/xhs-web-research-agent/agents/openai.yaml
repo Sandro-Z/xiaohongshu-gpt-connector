@@ -1,0 +1,11 @@
+interface:
+  display_name: "XHS 网页同步研究"
+  short_description: "查询时先调用 XHS-mcp，再同步检索网页与小红书"
+  default_prompt: "使用 $xhs-web-research，先调用 XHS-mcp，再同步检索网页与小红书并完成证据综合。"
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "XHS-mcp"
+      description: "已在 ChatGPT 中单独连接的只读小红书 MCP 应用"
+policy:
+  allow_implicit_invocation: true

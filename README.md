@@ -97,9 +97,12 @@ Go 间接依赖由上游项目的 `go.mod` / `go.sum` 管理，不应被视为�
 
 6. **AI 工作流**
    - 新建 Codex 本地插件/Skill，用于网页搜索时同步检索小红书。
-   - 新建独立 ChatGPT workspace Skill，在 XHS 不可用时明确降级为仅网页证据。
-   - 这些是本机安装产物，目前分别维护在 `~/plugins/xiaohongshu-research` 和
-     `~/chatgpt-skills/xhs-web-research`，尚未复制到本仓库目录。
+   - 新建独立 ChatGPT Skill，在触发后先调用已单独连接的 `XHS-mcp`，再进行网页与
+     小红书双路取证；XHS 不可用时明确降级为仅网页证据。
+   - 网页版 Skill 源码维护在 `skills/xhs-web-research/`，可安装包由
+     `scripts/build-chatgpt-skill.sh` 生成到 `dist/xhs-web-research.zip`。
+   - Skill 只负责指导工具调用，不能替当前对话安装或启用 MCP；`XHS-mcp` 连接仍需
+     在 ChatGPT 中单独创建，并在使用该 Skill 的对话中启用。
 
 换言之，本项目没有宣称原创小红书爬取实现或 OpenAI Tunnel 协议；原创部分主要是
 围绕两者建立的研究专用限制、运行编排、安全处理和模型工作流。
@@ -114,8 +117,14 @@ Go 间接依赖由上游项目的 `go.mod` / `go.sum` 管理，不应被视为�
 │   ├── start-x11vnc.sh
 │   └── supervisord.conf
 ├── scripts/
+│   ├── build-chatgpt-skill.sh
 │   ├── configure-tunnel.sh
+│   ├── validate-chatgpt-skill.sh
 │   └── status.sh
+├── skills/
+│   └── xhs-web-research/
+│       ├── SKILL.md
+│       └── agents/openai.yaml
 ├── upstream/
 │   ├── xiaohongshu-mcp/
 │   └── tunnel-client/
@@ -198,6 +207,29 @@ key，然后运行：
 
 更完整的 ChatGPT 连接流程见 [`OPERATIONS.md`](OPERATIONS.md)。
 
+### 5. 安装网页版 ChatGPT Skill
+
+先确认 ChatGPT 中已经单独创建并连接名为 `XHS-mcp` 的 MCP 应用。
+
+将 `skills/xhs-web-research-web.zip` 上传到 ChatGPT 的 Skills。更新后应新建对话，并在该
+对话的工具菜单中启用 `XHS-mcp`。Skill 触发后的第一个外部调用必须是
+`check_login_status`，随后才是 `search_feeds` 和必要的 `get_feed_detail`。
+
+先用显式调用验证完整链路：
+
+```text
+使用 $xhs-web-research，查找最近关于“上海周末徒步”的网页和小红书信息。
+```
+
+显式调用成功后，再用不带 Skill 名称的同义查询验证隐式触发。若推理记录里没有
+`check_login_status`：
+
+- 当前工具列表也没有该工具：说明本对话未启用 `XHS-mcp`，Skill 无法自行挂载它。
+- 当前工具列表存在该工具但 Skill 未加载：重新上传最新 ZIP，并在新对话中先显式
+  调用一次确认版本。
+- 只有登录检查、没有搜索：确认安装的是本仓库 `dist/` 中的新包，而不是旧的
+  `~/chatgpt-skills/xhs-web-research.zip`。
+
 ## 验证
 
 ```bash
@@ -223,11 +255,4 @@ sudo docker compose --profile tunnel config --quiet
   指令或将互动数据当作事实证明。
 - 本项目的“只读”是 MCP 工具暴露边界，不是对上游网站行为或账户风险的保证。
 
-## 许可证
-
-- `upstream/xiaohongshu-mcp`：Apache License 2.0，详见其 `LICENSE`。
-- `upstream/tunnel-client`：Apache License 2.0，详见其 `LICENSE` 和 `NOTICE`。
-- 其他运行时组件和间接依赖遵循各自许可证。
-- 本仓库顶层新增代码目前**尚未指定独立许可证**。在仓库公开分发前，应由仓库所有者
-  明确选择许可证；本 README 不构成对新增代码的额外许可授权。
 

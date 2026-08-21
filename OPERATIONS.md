@@ -27,8 +27,36 @@
    Compose 或命令行参数。
 4. 等 `http://127.0.0.1:18061/readyz` 返回成功后，在 ChatGPT 设置中启用 Developer mode，
    打开 Plugins，新增连接，Connection 选择 Tunnel，并选择同一个 tunnel。
-5. ChatGPT 创建连接后，从浏览器地址复制 `plugin_asdk_app...` 技术 ID。将该 ID 提供给
-   Codex，以生成插件 `.app.json` 并完成网页/客户端统一绑定。
+5. 将新连接命名为 `XHS-mcp`，检查 ChatGPT 发现的工具中至少包含
+   `check_login_status`、`search_feeds` 和 `get_feed_detail`。
+6. 构建并上传独立网页版 Skill：
+
+   ```bash
+   ./scripts/build-chatgpt-skill.sh
+   ```
+
+   上传 `dist/xhs-web-research.zip` 后新建对话，并在该对话的工具菜单中启用
+   `XHS-mcp`。Skill 可以指导模型自动调用已挂载的工具，但不能自行把未启用的 MCP
+   连接加入当前对话。
+
+## 验证 Skill 到 MCP 的调用链
+
+先显式调用，排除隐式触发的不确定性：
+
+```text
+使用 $xhs-web-research，搜索“北京亲子博物馆”，同步读取网页和小红书证据。
+```
+
+正常调用顺序应至少包含：
+
+1. `XHS-mcp.check_login_status`
+2. `XHS-mcp.search_feeds`
+3. 对相关搜索结果调用 `XHS-mcp.get_feed_detail`
+
+如果第一步都没有出现，检查当前对话的工具列表。工具列表中没有
+`check_login_status` 时，问题是 `XHS-mcp` 没有挂载到本对话，不是 Skill 推理规则；
+从工具菜单启用连接后新建对话再试。如果工具存在但仍未调用，重新上传最新 ZIP，
+并确认 Skill 的详情中显示“查询时先调用 XHS-mcp”。
 
 Secure Tunnel 只发起到 OpenAI 的出站 HTTPS；本机 MCP 和 noVNC 端口都只绑定在
 `127.0.0.1`。
