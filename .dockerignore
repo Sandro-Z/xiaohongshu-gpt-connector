@@ -1,0 +1,11 @@
+*
+!deployment/
+!deployment/supervisord.conf
+!deployment/start-x11vnc.sh
+!upstream/
+!upstream/xiaohongshu-mcp/
+!upstream/xiaohongshu-mcp/**
+**/.git
+**/.github
+**/skills
+**/*.md

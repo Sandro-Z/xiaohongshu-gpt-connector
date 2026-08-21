@@ -1,0 +1,66 @@
+name: xiaohongshu-gpt-connector
+
+services:
+  xiaohongshu-mcp:
+    build:
+      context: .
+      dockerfile: deployment/Dockerfile.xiaohongshu
+      args:
+        XHS_BASE_IMAGE: crpi-hocnvtkomt7w9v8t.cn-beijing.personal.cr.aliyuncs.com/xpzouying/xiaohongshu-mcp@sha256:88e2603f324f567e0a254ed7a1e24d632a16eccc30e84ef3fb887e34a03d0fe3
+        XHS_SOURCE_REV: 6fb866a7db4e
+    image: xiaohongshu-research-mcp:local
+    container_name: xiaohongshu-research-mcp
+    restart: unless-stopped
+    user: "1000:1000"
+    shm_size: 2gb
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      TZ: Asia/Shanghai
+      DISPLAY: :99
+      HOME: /app/data/home
+      XDG_CONFIG_HOME: /app/data/config
+      COOKIES_PATH: /app/data/cookies.json
+      XHS_RESEARCH_ONLY: "true"
+    volumes:
+      - /data/xiaohongshu-gpt-connector/browser:/app/data
+      - /data/xiaohongshu-gpt-connector/images:/app/images
+      - /data/xiaohongshu-gpt-connector/logs:/app/logs
+    ports:
+      - "127.0.0.1:18060:18060"
+      - "127.0.0.1:6080:6080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18060/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 30s
+
+  tunnel-client:
+    image: ghcr.io/openai/tunnel-client@sha256:b1e9eb675e6a64775685c323c2af8c2810ea14e1a27c8ce4c68f2994cd7c5e8e
+    container_name: xiaohongshu-openai-tunnel
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    depends_on:
+      xiaohongshu-mcp:
+        condition: service_healthy
+    env_file:
+      - /data/xiaohongshu-gpt-connector/tunnel/runtime.env
+    environment:
+      MCP_SERVER_URL: http://xiaohongshu-mcp:18060/mcp
+      MCP_STARTUP_WAIT_TIMEOUT: 60s
+      HEALTH_LISTEN_ADDR: :8080
+      LOG_LEVEL: info
+      LOG_FORMAT: json
+    command:
+      - --control-plane.api-key=file:/run/secrets/control_plane_api_key
+    volumes:
+      - /data/xiaohongshu-gpt-connector/tunnel/control_plane_api_key:/run/secrets/control_plane_api_key:ro
+    ports:
+      - "127.0.0.1:18061:8080"
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  default:
+    name: xiaohongshu-research-private

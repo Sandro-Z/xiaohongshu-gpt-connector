@@ -1,0 +1,44 @@
+# syntax=docker/dockerfile:1.6
+
+ARG XHS_BASE_IMAGE=crpi-hocnvtkomt7w9v8t.cn-beijing.personal.cr.aliyuncs.com/xpzouying/xiaohongshu-mcp@sha256:88e2603f324f567e0a254ed7a1e24d632a16eccc30e84ef3fb887e34a03d0fe3
+
+FROM golang:1.24 AS builder
+
+WORKDIR /src
+ENV GOPROXY=https://goproxy.cn,direct
+COPY upstream/xiaohongshu-mcp/go.mod upstream/xiaohongshu-mcp/go.sum ./
+RUN go mod download
+COPY upstream/xiaohongshu-mcp/ ./
+ARG XHS_SOURCE_REV=local
+RUN go test ./...
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+    -ldflags="-s -w -X main.version=research-${XHS_SOURCE_REV}" \
+    -o /out/xiaohongshu-mcp .
+
+FROM ${XHS_BASE_IMAGE}
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        fluxbox \
+        novnc \
+        supervisor \
+        websockify \
+        x11vnc \
+        xvfb \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /out/xiaohongshu-mcp /app/app
+COPY deployment/supervisord.conf /etc/supervisor/supervisord.conf
+COPY deployment/start-x11vnc.sh /usr/local/bin/start-x11vnc
+
+RUN chmod 0755 /app/app /usr/local/bin/start-x11vnc \
+    && mkdir -p /app/data /app/images /app/logs
+
+ENV DISPLAY=:99 \
+    HOME=/app/data/home \
+    XDG_CONFIG_HOME=/app/data/config \
+    XHS_RESEARCH_ONLY=true
+
+EXPOSE 18060 6080
+
+CMD ["/usr/bin/supervisord", "-c", "/etc/supervisor/supervisord.conf"]
