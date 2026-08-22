@@ -1,12 +1,9 @@
 # Xiaohongshu GPT Connector
 
-一个面向研究和信息检索的非官方小红书连接器：在本机 Docker 中运行只读
+一个可部署在自己服务器上的面向研究和信息检索的非官方小红书连接器：在本机 Docker 中运行只读
 Xiaohongshu MCP、有头 Chrome 和 noVNC，并通过 OpenAI Secure MCP Tunnel 将 MCP
-连接到 ChatGPT 网页端或客户端。
+连接到 ChatGPT 网页端或客户端。避免在工作电脑上Agent自动化占用图形界面的麻烦，同时支持网页端ChatGPT。
 
-本项目不是从零实现的小红书自动化工具。它基于开源项目构建，并在其上增加了只读
-研究边界、认证告警、独立浏览器运行环境、数据隔离、Secure Tunnel 编排和 Skill
-工作流。详细来源见[开源来源与原创边界](#开源来源与原创边界)。
 
 > [!WARNING]
 > 本项目与小红书、OpenAI 均无隶属或官方合作关系。使用者应自行遵守适用法律、账号
@@ -80,7 +77,7 @@ Go 间接依赖由上游项目的 `go.mod` / `go.sum` 管理，不应被视为�
    - 新增对应的 Go 单元测试。
 
 3. **独立有头浏览器环境**
-   - 使用 Xvfb、Fluxbox、x11vnc 和 noVNC 提供隔离显示器。
+   - 使用 Xvfb、Fluxbox、x11vnc 和 noVNC 提供隔离显示器，便于用户进行扫码/账号密码登录。
    - 自动生成权限为 `0600` 的随机 VNC 密码。
    - Chrome 按 MCP 请求启动；空闲时 noVNC 只有黑色根窗口是正常现象。
 
@@ -97,15 +94,8 @@ Go 间接依赖由上游项目的 `go.mod` / `go.sum` 管理，不应被视为�
 
 6. **AI 工作流**
    - 新建 Codex 本地插件/Skill，用于网页搜索时同步检索小红书。
-   - 新建独立 ChatGPT Skill，在触发后先调用已单独连接的 `XHS-mcp`，再进行网页与
-     小红书双路取证；XHS 不可用时明确降级为仅网页证据。
-   - 网页版 Skill 源码维护在 `skills/xhs-web-research/`，可安装包由
-     `scripts/build-chatgpt-skill.sh` 生成到 `dist/xhs-web-research.zip`。
-   - Skill 只负责指导工具调用，不能替当前对话安装或启用 MCP；`XHS-mcp` 连接仍需
-     在 ChatGPT 中单独创建，并在使用该 Skill 的对话中启用。
-
-换言之，本项目没有宣称原创小红书爬取实现或 OpenAI Tunnel 协议；原创部分主要是
-围绕两者建立的研究专用限制、运行编排、安全处理和模型工作流。
+   - 新建独立 ChatGPT Skill，明确要求在检索小红书/要求检索网上信息的时候都可触发（全网搜索/各种可能的渠道搜索），在触发后先调用已单独连接的 `XHS-mcp`，再进行网页与小红书双路取证；XHS 不可用时明确降级为仅网页证据。
+   - 网页版 Skill 源码维护在 `skills/xhs-web-research-web.zip/`.
 
 ## 目录
 
