@@ -162,6 +162,21 @@ func (s *AppServer) searchFeedsHandler(c *gin.Context) {
 
 	result, err := s.xiaohongshuService.SearchFeeds(c.Request.Context(), keyword, filters)
 	if err != nil {
+		if searchErr, ok := err.(*xiaohongshu.SearchError); ok {
+			statusCode := http.StatusInternalServerError
+			switch searchErr.Code {
+			case xiaohongshu.SearchCodeBusy, xiaohongshu.SearchCodeRiskControl:
+				statusCode = http.StatusTooManyRequests
+			case xiaohongshu.SearchCodeAuthRequired:
+				statusCode = http.StatusUnauthorized
+			case xiaohongshu.SearchCodeStateTimeout, xiaohongshu.SearchCodeNavigationFailed:
+				statusCode = http.StatusGatewayTimeout
+			case xiaohongshu.SearchCodeCanceled:
+				statusCode = http.StatusRequestTimeout
+			}
+			respondError(c, statusCode, searchErr.Code, "搜索Feeds失败", searchErr)
+			return
+		}
 		respondError(c, http.StatusInternalServerError, "SEARCH_FEEDS_FAILED",
 			"搜索Feeds失败", err.Error())
 		return

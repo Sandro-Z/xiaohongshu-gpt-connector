@@ -20,7 +20,12 @@ func NewLogin(page *rod.Page) *LoginAction {
 func (a *LoginAction) CheckLoginStatus(ctx context.Context) (bool, error) {
 	// 加超时保护：只是查登录态的快速检查，不应无限挂（登录扫码的等待在 Login/WaitForLogin 里）
 	pp := a.page.Context(ctx).Timeout(30 * time.Second)
-	pp.MustNavigate("https://www.xiaohongshu.com/explore").MustWaitLoad()
+	if err := pp.Navigate("https://www.xiaohongshu.com/explore"); err != nil {
+		return false, errors.Wrap(err, "navigate for login status failed")
+	}
+	if err := pp.WaitLoad(); err != nil {
+		return false, errors.Wrap(err, "wait for login status page failed")
+	}
 
 	time.Sleep(1 * time.Second)
 
@@ -30,7 +35,7 @@ func (a *LoginAction) CheckLoginStatus(ctx context.Context) (bool, error) {
 	}
 
 	if !exists {
-		return false, errors.Wrap(err, "login status element not found")
+		return false, nil
 	}
 
 	return true, nil

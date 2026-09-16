@@ -35,7 +35,7 @@ func authenticationCheckFailedResult(err error) *mcp.CallToolResult {
 }
 
 func requireResearchLogin(ctx context.Context, appServer *AppServer) *mcp.CallToolResult {
-	status, err := appServer.xiaohongshuService.CheckLoginStatus(ctx)
+	status, err := appServer.xiaohongshuService.CachedLoginStatus(ctx)
 	if err != nil {
 		return authenticationCheckFailedResult(err)
 	}

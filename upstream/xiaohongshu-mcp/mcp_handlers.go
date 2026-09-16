@@ -317,10 +317,14 @@ func (s *AppServer) handleSearchFeeds(ctx context.Context, args SearchFeedsArgs)
 
 	result, err := s.xiaohongshuService.SearchFeeds(ctx, args.Keyword, filter)
 	if err != nil {
+		message := "搜索Feeds失败: " + err.Error()
+		if _, ok := err.(*xiaohongshu.SearchError); ok {
+			message = err.Error()
+		}
 		return &MCPToolResult{
 			Content: []MCPContent{{
 				Type: "text",
-				Text: "搜索Feeds失败: " + err.Error(),
+				Text: message,
 			}},
 			IsError: true,
 		}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/go-rod/rod"
@@ -21,7 +22,21 @@ import (
 // XiaohongshuService 小红书业务服务
 type XiaohongshuService struct {
 	logins loginSessions
+
+	browserSlotsOnce sync.Once
+	browserSlots     chan struct{}
+
+	loginCacheMu sync.RWMutex
+	loginCache   loginStatusCacheEntry
 }
+
+type loginStatusCacheEntry struct {
+	status    LoginStatusResponse
+	checkedAt time.Time
+	valid     bool
+}
+
+const loginStatusCacheTTL = 60 * time.Second
 
 // NewXiaohongshuService 创建小红书服务实例
 func NewXiaohongshuService() *XiaohongshuService {
@@ -94,20 +109,107 @@ type UserProfileResponse struct {
 	Feeds         []xiaohongshu.Feed             `json:"feeds"`
 }
 
+// acquireBrowserSlot serializes the browser-heavy read paths for the single
+// account represented by this service. A channel is used instead of a mutex so
+// callers waiting in the queue can leave immediately when their context ends.
+func (s *XiaohongshuService) acquireBrowserSlot(ctx context.Context) (release func(), waited time.Duration, err error) {
+	s.browserSlotsOnce.Do(func() {
+		s.browserSlots = make(chan struct{}, 1)
+	})
+
+	started := time.Now()
+	select {
+	case s.browserSlots <- struct{}{}:
+		var once sync.Once
+		return func() {
+			once.Do(func() { <-s.browserSlots })
+		}, time.Since(started), nil
+	case <-ctx.Done():
+		return nil, time.Since(started), ctx.Err()
+	}
+}
+
+func (s *XiaohongshuService) cachedLoginStatus(now time.Time) (*LoginStatusResponse, bool) {
+	s.loginCacheMu.RLock()
+	defer s.loginCacheMu.RUnlock()
+	if !s.loginCache.valid || now.Sub(s.loginCache.checkedAt) >= loginStatusCacheTTL {
+		return nil, false
+	}
+	status := s.loginCache.status
+	return &status, true
+}
+
+func (s *XiaohongshuService) storeLoginStatus(status *LoginStatusResponse) {
+	if status == nil {
+		return
+	}
+	s.loginCacheMu.Lock()
+	s.loginCache = loginStatusCacheEntry{
+		status:    *status,
+		checkedAt: time.Now(),
+		valid:     true,
+	}
+	s.loginCacheMu.Unlock()
+}
+
+func (s *XiaohongshuService) invalidateLoginStatus() {
+	s.loginCacheMu.Lock()
+	s.loginCache = loginStatusCacheEntry{}
+	s.loginCacheMu.Unlock()
+}
+
 // DeleteCookies 删除 cookies 文件，用于登录重置
 func (s *XiaohongshuService) DeleteCookies(ctx context.Context) error {
 	cookiePath := cookies.GetCookiesFilePath()
 	cookieLoader := cookies.NewLoadCookie(cookiePath)
-	return cookieLoader.DeleteCookies()
+	if err := cookieLoader.DeleteCookies(); err != nil {
+		return err
+	}
+	s.invalidateLoginStatus()
+	return nil
 }
 
 // CheckLoginStatus 检查登录状态
 func (s *XiaohongshuService) CheckLoginStatus(ctx context.Context) (*LoginStatusResponse, error) {
-	b := newBrowser()
-	defer b.Close()
+	// This method backs the explicit check_login_status tool/API, so it always
+	// performs a fresh check and refreshes the 60-second cache.
+	return s.checkLoginStatus(ctx, true)
+}
 
-	page := b.NewPage()
-	defer page.Close()
+// CachedLoginStatus is used by read-operation preflights. A preceding explicit
+// check_login_status call therefore avoids launching a second browser.
+func (s *XiaohongshuService) CachedLoginStatus(ctx context.Context) (*LoginStatusResponse, error) {
+	return s.checkLoginStatus(ctx, false)
+}
+
+func (s *XiaohongshuService) checkLoginStatus(ctx context.Context, forceRefresh bool) (*LoginStatusResponse, error) {
+	if !forceRefresh {
+		if status, ok := s.cachedLoginStatus(time.Now()); ok {
+			return status, nil
+		}
+	}
+
+	release, _, err := s.acquireBrowserSlot(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("等待登录检查浏览器: %w", err)
+	}
+	defer release()
+
+	// Recheck after queueing: another request may have refreshed the cache while
+	// this one waited for the single browser slot.
+	if !forceRefresh {
+		if status, ok := s.cachedLoginStatus(time.Now()); ok {
+			return status, nil
+		}
+	}
+
+	requestID := xiaohongshu.NewSearchRequestID()
+	b, page, err := newSearchBrowserPage()
+	if err != nil {
+		return nil, fmt.Errorf("启动登录检查浏览器失败: %w", err)
+	}
+	defer closeBrowserSafely(b, requestID)
+	defer closePageSafely(page, requestID)
 
 	loginAction := xiaohongshu.NewLogin(page)
 
@@ -130,6 +232,7 @@ func (s *XiaohongshuService) CheckLoginStatus(ctx context.Context) (*LoginStatus
 		}
 	}
 
+	s.storeLoginStatus(response)
 	return response, nil
 }
 
@@ -192,6 +295,7 @@ func (s *XiaohongshuService) waitScanInBackground(
 				logrus.Errorf("扫码成功但保存 cookies 失败，会话 #%d: %v", seq, err)
 				return
 			}
+			s.invalidateLoginStatus()
 			logrus.Infof("扫码登录成功，cookies 已保存，会话 #%d", seq)
 			return
 		}
@@ -389,26 +493,71 @@ func (s *XiaohongshuService) ListFeeds(ctx context.Context) (*FeedsListResponse,
 	return response, nil
 }
 
-func (s *XiaohongshuService) SearchFeeds(ctx context.Context, keyword string, filters ...xiaohongshu.FilterOption) (*FeedsListResponse, error) {
-	b := newBrowser()
-	defer b.Close()
+func (s *XiaohongshuService) SearchFeeds(ctx context.Context, keyword string, filters ...xiaohongshu.FilterOption) (response *FeedsListResponse, retErr error) {
+	requestID := xiaohongshu.NewSearchRequestID()
+	timings := &xiaohongshu.SearchTimings{}
+	totalStarted := time.Now()
+	defer func() {
+		fields := logrus.Fields{
+			"request_id":       requestID,
+			"queue_ms":         timings.Queue.Milliseconds(),
+			"browser_start_ms": timings.BrowserStart.Milliseconds(),
+			"navigation_ms":    timings.Navigation.Milliseconds(),
+			"state_ready_ms":   timings.StateReady.Milliseconds(),
+			"parse_ms":         timings.Parse.Milliseconds(),
+			"total_ms":         time.Since(totalStarted).Milliseconds(),
+		}
+		if retErr != nil {
+			if searchErr, ok := retErr.(*xiaohongshu.SearchError); ok {
+				fields["code"] = searchErr.Code
+				fields["stage"] = searchErr.Stage
+			}
+			logrus.WithFields(fields).Warn("search_feeds finished with error")
+			return
+		}
+		logrus.WithFields(fields).Info("search_feeds finished")
+	}()
 
-	page := b.NewPage()
-	defer page.Close()
+	release, waited, err := s.acquireBrowserSlot(ctx)
+	timings.Queue = waited
+	if err != nil {
+		return nil, xiaohongshu.NewSearchError(
+			xiaohongshu.SearchCodeBusy,
+			"queue",
+			requestID,
+			true,
+			"等待浏览器执行槽位时请求已取消",
+			err,
+		)
+	}
+	defer release()
 
-	action := xiaohongshu.NewSearchAction(page)
+	browserStarted := time.Now()
+	b, page, err := newSearchBrowserPage()
+	timings.BrowserStart = time.Since(browserStarted)
+	if err != nil {
+		return nil, xiaohongshu.NewSearchError(
+			xiaohongshu.SearchCodeInternal,
+			"browser_start",
+			requestID,
+			true,
+			"启动搜索浏览器失败",
+			err,
+		)
+	}
+	defer closeBrowserSafely(b, requestID)
+	defer closePageSafely(page, requestID)
 
+	action := xiaohongshu.NewSearchAction(page, xiaohongshu.WithSearchRequest(requestID, timings))
 	feeds, err := action.Search(ctx, keyword, filters...)
 	if err != nil {
 		return nil, err
 	}
 
-	response := &FeedsListResponse{
+	return &FeedsListResponse{
 		Feeds: feeds,
 		Count: len(feeds),
-	}
-
-	return response, nil
+	}, nil
 }
 
 // GetFeedDetail 获取Feed详情
@@ -418,6 +567,20 @@ func (s *XiaohongshuService) GetFeedDetail(ctx context.Context, feedID, xsecToke
 
 // GetFeedDetailWithConfig 使用配置获取Feed详情
 func (s *XiaohongshuService) GetFeedDetailWithConfig(ctx context.Context, feedID, xsecToken string, loadAllComments bool, config xiaohongshu.CommentLoadConfig) (*FeedDetailResponse, error) {
+	requestID := xiaohongshu.NewSearchRequestID()
+	release, _, err := s.acquireBrowserSlot(ctx)
+	if err != nil {
+		return nil, xiaohongshu.NewSearchError(
+			xiaohongshu.SearchCodeBusy,
+			"queue",
+			requestID,
+			true,
+			"等待详情读取浏览器槽位时请求已取消",
+			err,
+		)
+	}
+	defer release()
+
 	b := newBrowser()
 	defer b.Close()
 
@@ -622,6 +785,49 @@ func newBrowser() *headless_browser.Browser {
 		browser.WithFingerprintSeed(configs.FingerprintSeed()),
 		browser.WithProxy(configs.Proxy()),
 	)
+}
+
+func newSearchBrowserPage() (b *headless_browser.Browser, page *rod.Page, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if b != nil {
+				func() {
+					defer func() { _ = recover() }()
+					b.Close()
+				}()
+			}
+			b = nil
+			page = nil
+			err = fmt.Errorf("browser startup panic: %v", recovered)
+		}
+	}()
+	b = newBrowser()
+	page = b.NewPage()
+	if page == nil {
+		b.Close()
+		return nil, nil, fmt.Errorf("browser returned a nil page")
+	}
+	return b, page, nil
+}
+
+func closePageSafely(page *rod.Page, requestID string) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			logrus.WithField("request_id", requestID).Warnf("close search page panic: %v", recovered)
+		}
+	}()
+	if err := page.Close(); err != nil {
+		logrus.WithError(err).WithField("request_id", requestID).Warn("close search page")
+	}
+}
+
+func closeBrowserSafely(browser *headless_browser.Browser, requestID string) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			logrus.WithField("request_id", requestID).Warnf("close search browser panic: %v", recovered)
+		}
+	}()
+	browser.Close()
 }
 
 func saveCookies(page *rod.Page) error {
