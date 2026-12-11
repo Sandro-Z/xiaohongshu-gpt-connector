@@ -1,0 +1,30 @@
+{$MCP_PUBLIC_HOST} {
+	@metadata path /.well-known/oauth-protected-resource/mcp /.well-known/oauth-protected-resource /.well-known/oauth-authorization-server/realms/xhs /.well-known/openid-configuration/realms/xhs /realms/xhs/.well-known/openid-configuration
+	handle @metadata {
+		reverse_proxy mcp-auth:8080
+	}
+
+	handle /mcp {
+		route {
+			forward_auth mcp-auth:8080 {
+				uri /verify
+			}
+			reverse_proxy xiaohongshu-mcp:18060 {
+				header_up -Authorization
+				header_up -Cookie
+				header_up -Origin
+				header_up Host {upstream_hostport}
+				flush_interval -1
+			}
+		}
+	}
+
+	@identity path /realms/xhs/protocol/openid-connect/auth /realms/xhs/protocol/openid-connect/token /realms/xhs/protocol/openid-connect/certs /realms/xhs/protocol/openid-connect/revoke /realms/xhs/protocol/openid-connect/logout /realms/xhs/protocol/openid-connect/logout/* /realms/xhs/protocol/openid-connect/userinfo /realms/xhs/login-actions/* /resources/*
+	handle @identity {
+		reverse_proxy identity:8080
+	}
+
+	handle {
+		respond 404
+	}
+}
