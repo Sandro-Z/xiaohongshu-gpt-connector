@@ -1,0 +1,72 @@
+services:
+  public-edge:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      MCP_PUBLIC_HOST: ${MCP_PUBLIC_HOST:?Run scripts/public-mcp.py init first}
+    volumes:
+      - ./deployment/public/Caddyfile:/etc/caddy/Caddyfile:ro
+      - public-caddy-data:/data
+      - public-caddy-config:/config
+    depends_on:
+      xiaohongshu-mcp:
+        condition: service_healthy
+      mcp-auth:
+        condition: service_started
+      identity:
+        condition: service_started
+
+  mcp-auth:
+    build: ./deployment/public
+    restart: unless-stopped
+    environment:
+      MCP_PUBLIC_HOST: ${MCP_PUBLIC_HOST}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  identity:
+    image: quay.io/keycloak/keycloak:26.8.2
+    restart: unless-stopped
+    command: ["start", "--import-realm"]
+    ports:
+      - "127.0.0.1:18081:8080"
+    environment:
+      KC_HOSTNAME: https://${MCP_PUBLIC_HOST}
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://identity-db:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${MCP_DB_PASSWORD:?Run init first}
+      KC_BOOTSTRAP_ADMIN_USERNAME: mcp-admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${MCP_ADMIN_PASSWORD:?Run init first}
+      MCP_PUBLIC_HOST: ${MCP_PUBLIC_HOST}
+    volumes:
+      - ./deployment/public/realm.json:/opt/keycloak/data/import/xhs-realm.json:ro
+    depends_on:
+      identity-db:
+        condition: service_healthy
+
+  identity-db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: ${MCP_DB_PASSWORD}
+    volumes:
+      - public-identity-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U keycloak -d keycloak"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  public-caddy-data:
+  public-caddy-config:
+  public-identity-db:

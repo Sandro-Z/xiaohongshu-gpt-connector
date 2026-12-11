@@ -1,5 +1,7 @@
 # Xiaohongshu GPT Connector
 
+支持远程 MCP 和 OAuth 的 AI 服务可以通过 `https://你的域名/mcp` 接入。公网模式使用独立的 Compose 配置，每个 AI 服务单独注册，连接时由账号持有人登录授权。启动命令、回调地址和客户端配置见[公网 OAuth 部署指南](deployment/public/README.md)。
+
 一个可部署在自己服务器上的面向研究和信息检索的非官方小红书连接器：在本机 Docker 中运行只读
 Xiaohongshu MCP、有头 Chrome 和 noVNC，并通过 OpenAI Secure MCP Tunnel 将 MCP
 连接到 ChatGPT 网页端或客户端。避免在工作电脑上Agent自动化占用图形界面的麻烦，同时支持网页端ChatGPT。
